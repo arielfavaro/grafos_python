@@ -1,0 +1,17 @@
+# Ambientes virtuais
+venv/
+env/
+.venv/
+
+# Cache e arquivos compilados
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Arquivos de sistema/IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log
