@@ -105,11 +105,17 @@ def fim_secao():
 #  LEITURA DE DADOS
 # ═══════════════════════════════════════════════════════════════
 
-def ler_inteiro(prompt, minimo=None, maximo=None):
-    """Lê um inteiro do terminal com validação."""
+def ler_inteiro(prompt, minimo=None, maximo=None, padrao=None):
+    """Lê um inteiro do terminal com validação e valor padrão opcional."""
     while True:
         try:
-            val = int(input(f"{C.BLUE}  ▸ {prompt}: {C.RESET}"))
+            entrada = input(f"{C.BLUE}  ▸ {prompt}: {C.RESET}").strip()
+            if entrada == '' and padrao is not None:
+                return padrao
+            if entrada.lower() == 'q':
+                print(f"\n{C.CYAN}  Até mais! 👋{C.RESET}\n")
+                sys.exit(0)
+            val = int(entrada)
             if minimo is not None and val < minimo:
                 print(f"{C.RED}    Erro: valor deve ser >= {minimo}{C.RESET}")
                 continue
@@ -119,6 +125,9 @@ def ler_inteiro(prompt, minimo=None, maximo=None):
             return val
         except ValueError:
             print(f"{C.RED}    Erro: digite um número inteiro válido.{C.RESET}")
+        except (KeyboardInterrupt, EOFError):
+            print(f"\n{C.CYAN}  Até mais! 👋{C.RESET}\n")
+            sys.exit(0)
 
 
 def ler_linha_inteiros(prompt, qtd_esperada):
@@ -722,16 +731,87 @@ def desenhar_grafo(G, n, v_offset, adj_matrix, graus,
     ax = axes
     ax.set_facecolor(tema['bg'])
     
-    # Layout inteligente
-    if n <= 8:
-        pos = nx.circular_layout(G)
-    elif ham_ciclo:
-        pos = nx.circular_layout(G)
+    # ─── Layout inteligente com heurísticas ───
+    layout_usado = ""
+    
+    # 1) Árvore → layout hierárquico (raiz = vértice de maior grau)
+    if nx.is_tree(G):
+        raiz = max(range(n), key=lambda v: G.degree(v))
+        try:
+            # Usa BFS layers para criar um layout hierárquico
+            camadas = list(nx.bfs_layers(G, raiz))
+            pos = {}
+            for profundidade, camada in enumerate(camadas):
+                largura = len(camada)
+                for idx, v in enumerate(camada):
+                    x = (idx - (largura - 1) / 2) * 1.5
+                    y = -profundidade * 1.5
+                    pos[v] = (x, y)
+            layout_usado = "Hierárquico (árvore)"
+        except Exception:
+            pos = nx.kamada_kawai_layout(G)
+            layout_usado = "Kamada-Kawai (fallback)"
+    
+    # 2) Bipartido → duas colunas separadas
+    elif nx.is_bipartite(G):
+        try:
+            conj_a, conj_b = nx.bipartite.sets(G)
+            pos = nx.bipartite_layout(G, conj_a, align='vertical', scale=2, aspect_ratio=1.2)
+            layout_usado = "Bipartido (duas colunas)"
+        except Exception:
+            pos = nx.kamada_kawai_layout(G)
+            layout_usado = "Kamada-Kawai (fallback)"
+    
+    # 3) Planar → layout planar (sem cruzamento de arestas)
     elif nx.is_planar(G):
-        _, pos_planar = nx.check_planarity(G)
-        pos = nx.planar_layout(G)
+        try:
+            pos = nx.planar_layout(G, scale=2)
+            layout_usado = "Planar (sem cruzamentos)"
+        except Exception:
+            pos = nx.kamada_kawai_layout(G)
+            layout_usado = "Kamada-Kawai (fallback)"
+    
+    # 4) Grafo regular ou completo → circular
+    elif min(graus) == max(graus) or G.number_of_edges() == n * (n - 1) // 2:
+        pos = nx.circular_layout(G, scale=2)
+        layout_usado = "Circular (grafo regular/completo)"
+    
+    # 5) Ciclo hamiltoniano encontrado → circular fica bonito
+    elif ham_ciclo:
+        pos = nx.circular_layout(G, scale=2)
+        layout_usado = "Circular (ciclo hamiltoniano)"
+    
+    # 6) Shell layout — agrupa por grau em camadas concêntricas
+    elif n >= 8 and max(graus) - min(graus) >= 2:
+        try:
+            grau_para_vertices = {}
+            for v in range(n):
+                g = graus[v]
+                grau_para_vertices.setdefault(g, []).append(v)
+            shells = [vs for g, vs in sorted(grau_para_vertices.items(), reverse=True)]
+            pos = nx.shell_layout(G, nlist=shells, scale=2)
+            layout_usado = "Shell (camadas por grau)"
+        except Exception:
+            pos = nx.kamada_kawai_layout(G)
+            layout_usado = "Kamada-Kawai (fallback)"
+    
+    # 7) Spectral — eigenvectors do Laplaciano (bom para grafos estruturados)
+    elif n >= 4 and nx.is_connected(G):
+        try:
+            pos = nx.spectral_layout(G, scale=2)
+            # Refinar com spring para evitar sobreposição
+            pos = nx.spring_layout(G, pos=pos, iterations=50, seed=42, k=2.0/n**0.5)
+            layout_usado = "Spectral + Spring (refinado)"
+        except Exception:
+            pos = nx.kamada_kawai_layout(G)
+            layout_usado = "Kamada-Kawai (fallback)"
+    
+    # 8) Fallback geral — Kamada-Kawai (minimiza energia de distâncias)
     else:
-        pos = nx.kamada_kawai_layout(G)
+        pos = nx.kamada_kawai_layout(G, scale=2)
+        layout_usado = "Kamada-Kawai (geral)"
+    
+    print(f"{C.DIM}  Layout escolhido: {layout_usado}{C.RESET}")
     
     labels = {i: str(i + v_offset) for i in range(n)}
     
@@ -925,7 +1005,7 @@ def executar_analise(adj_matrix, n, v_offset):
     print(f"  {C.GREEN}[1]{C.RESET} Light Mode  {C.DIM}(fundo branco — padrão){C.RESET}")
     print(f"  {C.GREEN}[2]{C.RESET} Dark Mode   {C.DIM}(fundo escuro){C.RESET}")
     print()
-    tema_opcao = ler_inteiro("Opção (Enter = 1)", minimo=1, maximo=2)
+    tema_opcao = ler_inteiro("Opção (Enter = 1)", minimo=1, maximo=2, padrao=1)
     dark_mode = (tema_opcao == 2)
     
     # 8) Visualização
